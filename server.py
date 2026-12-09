@@ -6,6 +6,8 @@ import asyncio, csv, datetime as dt, io, math, os, time
 import httpx
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+from typing import List, Optional
 
 app = FastAPI(title="Pollution Source Tracker")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -167,17 +169,53 @@ async def s5p(c, lat, lon):
     return cput(k, {"no2_umol_m2": None, "date": None})  # cloudy / no overpass
 
 
+class Req(BaseModel):
+    lat: float
+    lon: float
+    pol: str = "NO2"
+    sources: Optional[List[dict]] = None  # factories fetched by the browser
+
+
+async def _given(x):
+    return x
+
+
+def clean_sources(raw):
+    out = []
+    for s in raw[:300]:
+        try:
+            if s.get("t") in ("industrial", "boiler", "traffic"):
+                out.append({"n": str(s.get("n", "Source"))[:80], "t": s["t"],
+                            "lat": float(s["lat"]), "lon": float(s["lon"])})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+@app.post("/api/analyze")
+async def analyze_post(r: Req):
+    return await run_analysis(r.lat, r.lon, r.pol, r.sources)
+
+
 @app.get("/api/analyze")
 async def analyze(lat: float, lon: float, pol: str = "NO2"):
+    return await run_analysis(lat, lon, pol, None)
+
+
+async def run_analysis(lat, lon, pol, given):
     pol = pol if pol in W else "NO2"
+    osm_job = _given(clean_sources(given)) if given else osm_sources
     async with httpx.AsyncClient(timeout=30, headers={"User-Agent": "pollution-tracker/1.0"}) as c:
         wx, aq, osm, fr, sat = await asyncio.gather(
-            weather(c, lat, lon), airq(c, lat, lon), osm_sources(c, lat, lon), firms(c, lat, lon), s5p(c, lat, lon),
+            weather(c, lat, lon), airq(c, lat, lon),
+            osm_job if given else osm_sources(c, lat, lon),
+            firms(c, lat, lon), s5p(c, lat, lon),
             return_exceptions=True)
     if isinstance(wx, Exception):
         return JSONResponse({"error": "Wind data unavailable"}, status_code=502)
     status = {
         "osm": "error" if isinstance(osm, Exception) else "ok",
+        "osm_error": str(osm)[:150] if isinstance(osm, Exception) else "",
         "firms": "off" if fr is None else "error" if isinstance(fr, Exception) else "ok",
         "s5p": "off" if sat is None else "error" if isinstance(sat, Exception) else "ok"}
     srcs = [] + ([] if isinstance(osm, Exception) else osm) + ([] if fr is None or isinstance(fr, Exception) else fr)
