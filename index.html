@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AirTrace · Invisible Pollution Source Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root{--g:rgba(255,255,255,.88);--tx:#16202b;--mut:#64748b;--bd:rgba(100,116,139,.22);--ac:#ea580c;--ac2:#f59e0b;--ok:#16a34a;--off:#94a3b8;--bad:#dc2626;--chip:rgba(100,116,139,.1)}
+@media(prefers-color-scheme:dark){:root{--g:rgba(17,24,32,.88);--tx:#e8eef5;--mut:#94a3b8;--bd:rgba(148,163,184,.2)}}
+html,body{margin:0;height:100%;font:14px/1.45 -apple-system,"Segoe UI",Inter,Roboto,sans-serif;color:var(--tx)}
+#map{position:absolute;inset:0}
+.glass{position:absolute;z-index:1000;background:var(--g);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--bd);box-shadow:0 8px 30px rgba(0,0,0,.2);border-radius:16px}
+#hd{top:12px;left:12px;padding:10px 14px;display:flex;gap:10px;align-items:center}
+.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,var(--ac),var(--ac2));display:grid;place-items:center;font-size:18px}
+#hd b{font-size:15px;display:block;line-height:1.1}#hd span{font-size:11px;color:var(--mut)}
+#p{top:12px;right:12px;width:340px;max-height:calc(100% - 24px);overflow:auto;padding:14px}
+@media(max-width:720px){#p{top:auto;right:0;left:0;bottom:0;width:auto;max-height:48%;border-radius:18px 18px 0 0}#hd{right:12px}}
+select{width:100%;padding:9px 10px;border-radius:10px;border:1px solid var(--bd);background:var(--chip);color:var(--tx);font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.chip{font-size:11px;padding:3px 9px;border-radius:99px;background:var(--chip);display:flex;gap:5px;align-items:center}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--off)}.chip.ok i{background:var(--ok)}.chip.error i{background:var(--bad)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.st{background:var(--chip);border-radius:12px;padding:8px 10px}.st small{color:var(--mut);display:block;font-size:11px}.st b{font-size:16px}
+.top{border-radius:14px;padding:12px;color:#fff;background:linear-gradient(135deg,var(--ac),var(--ac2));margin-bottom:8px}
+.top small{opacity:.9}.top b{font-size:16px;display:block;margin:2px 0}
+.row{padding:8px 0;border-top:1px solid var(--bd);display:flex;gap:10px;justify-content:space-between}
+.row small{color:var(--mut);display:block}.bar{height:5px;border-radius:3px;background:var(--chip);margin-top:4px}.bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,var(--ac),var(--ac2))}
+.pc{font-weight:700}.hint{font-size:11px;color:var(--mut);margin-top:8px}
+#ld{position:absolute;z-index:1200;left:50%;top:14px;transform:translateX(-50%);padding:6px 14px;border-radius:99px;font-size:12px;display:none}
+.fire{font-size:20px;filter:drop-shadow(0 1px 3px #0008)}
+</style></head><body>
+<div id="map"></div>
+<div id="hd" class="glass"><div class="logo">🌫️</div><div><b>AirTrace</b><span>Invisible pollution source tracker</span></div></div>
+<div id="ld" class="glass">Analysing…</div>
+<div id="p" class="glass">
+<select id="pol"><option value="NO2">NO₂ · nitrogen dioxide</option><option value="PM25">PM2.5 · fine particles</option><option value="CO">CO · carbon monoxide</option><option value="SO2">SO₂ · sulphur dioxide</option></select>
+<div class="chips" id="chips"></div>
+<div class="grid" id="stats"></div>
+<div id="res"><div class="hint">Tap anywhere on the map to place the polluted spot.</div></div>
+<div class="hint">Probable source, not proof. Validate with ground stations.</div>
+</div>
+<script>
+var $=function(i){return document.getElementById(i)},hot=[10.9916,77.2877];
+var map=L.map('map',{zoomControl:false}).setView(hot,12);L.control.zoom({position:'bottomleft'}).addTo(map);
+var osm=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+var sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Esri'});
+L.control.layers({Map:osm,Satellite:sat},null,{position:'bottomleft'}).addTo(map);
+var G=L.layerGroup().addTo(map);
+var COL={industrial:'#7c3aed',boiler:'#ea580c',traffic:'#2563eb',burn:'#dc2626'};
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function off(p,e,n){return[p[0]+n/110.57,p[1]+e/(111.32*Math.cos(p[0]*Math.PI/180))]}
+function chip(n,s,t){return'<span class="chip '+s+'"><i></i>'+n+(t?' · '+t:'')+'</span>'}
+async function run(){
+ $('ld').style.display='block';
+ try{
+  var r=await fetch('/api/analyze?lat='+hot[0]+'&lon='+hot[1]+'&pol='+$('pol').value),d=await r.json();
+  if(!r.ok)throw new Error(d.error||'Server error');
+  G.clearLayers();
+  L.circle(hot,{radius:5000,color:'#ea580c',weight:1.5,dashArray:'6 5',fill:false}).addTo(G);
+  var a=d.wind.wd*Math.PI/180,u=[Math.sin(a),Math.cos(a)],pts=[hot];
+  [25,-25].forEach(function(g){var t=g*Math.PI/180;pts.push(off(hot,8*(u[0]*Math.cos(t)-u[1]*Math.sin(t)),8*(u[0]*Math.sin(t)+u[1]*Math.cos(t))))});
+  L.polygon(pts,{color:'#2563eb',weight:1,fillOpacity:.14}).addTo(G);
+  d.sources.forEach(function(s,i){
+   var ll=[s.lat,s.lon],tip=(i+1)+'. '+esc(s.n)+' · '+s.p+'%';
+   if(s.t==='burn')L.marker(ll,{icon:L.divIcon({html:'<div class="fire">🔥</div>',className:'',iconSize:[20,20]})}).bindTooltip(tip).addTo(G);
+   else L.circleMarker(ll,{radius:5+s.p/4,color:'#fff',weight:1.5,fillColor:COL[s.t],fillOpacity:.9}).bindTooltip(tip).addTo(G);
+  });
+  var t=d.sources[0];
+  if(t&&t.p>0)L.polyline([[t.lat,t.lon],hot],{color:'#ea580c',weight:3}).addTo(G);
+  L.circleMarker(hot,{radius:9,color:'#fff',weight:2.5,fillColor:'#dc2626',fillOpacity:1}).bindTooltip('Polluted spot').addTo(G);
+  var s=d.status,sv=d.sat&&d.sat.no2_umol_m2!=null?d.sat.no2_umol_m2+' µmol/m²':null;
+  $('chips').innerHTML=chip('Wind','ok','live')+chip('Air model',d.air?'ok':'error')+chip('OpenStreetMap',s.osm)+
+   chip('NASA FIRMS',s.firms,s.firms==='ok'?d.sources.filter(function(x){return x.t==='burn'}).length+' fires':s.firms==='off'?'add key':'')+
+   chip('Sentinel-5P',s.s5p,s.s5p==='off'?'add keys':sv?'':'no pass/cloud');
+  var air=d.air?d.air[$('pol').value]:null;
+  $('stats').innerHTML='<div class="st"><small>Wind from</small><b>'+d.wind.wd+'° · '+d.wind.ws+' m/s</b></div>'+
+   '<div class="st"><small>Ground '+$('pol').selectedOptions[0].text.split(' ')[0]+'</small><b>'+(air==null?'–':air+' µg/m³')+'</b></div>'+
+   (d.sat?'<div class="st" style="grid-column:span 2"><small>Satellite NO₂ column'+(d.sat.date?' · '+d.sat.date:'')+'</small><b>'+(sv||'no clear pass')+'</b></div>':'');
+  var h=t?'<div class="top"><small>Most likely source</small><b>'+esc(t.n)+'</b><small>Confidence '+t.p+'% · '+t.d+' km upwind-aligned</small></div>':'<div class="hint">No sources found nearby.</div>';
+  d.sources.slice(0,8).forEach(function(x,i){h+='<div class="row"><div style="min-width:0"><b>'+(i+1)+'. '+esc(x.n)+'</b><small>'+x.d+' km · '+x.t+'</small><div class="bar"><i style="width:'+Math.min(100,x.p)+'%"></i></div></div><div class="pc">'+x.p+'%</div></div>'});
+  $('res').innerHTML=h;
+ }catch(e){$('res').innerHTML='<div class="hint">Could not analyse: '+esc(e.message)+'</div>'}
+ $('ld').style.display='none';
+}
+map.on('click',function(e){hot=[e.latlng.lat,e.latlng.lng];run()});
+$('pol').addEventListener('change',run);run();
+</script></body></html>
