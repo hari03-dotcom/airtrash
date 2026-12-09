@@ -50,10 +50,29 @@ var COL={industrial:'#7c3aed',boiler:'#ea580c',traffic:'#2563eb',burn:'#dc2626'}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function off(p,e,n){return[p[0]+n/110.57,p[1]+e/(111.32*Math.cos(p[0]*Math.PI/180))]}
 function chip(n,s,t){return'<span class="chip '+s+'"><i></i>'+n+(t?' · '+t:'')+'</span>'}
+var OVP=["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter","https://overpass.private.coffee/api/interpreter"],osmCache={};
+async function getOSM(lat,lon){
+ var k=lat.toFixed(2)+','+lon.toFixed(2);if(osmCache[k])return osmCache[k];
+ var a='(around:7000,'+lat+','+lon+')';
+ var q='[out:json][timeout:40];(nwr["landuse"="industrial"]'+a+';nwr["industrial"]'+a+';nwr["building"="industrial"]'+a+';nwr["man_made"~"^(works|chimney|storage_tank)$"]'+a+';nwr["power"="plant"]'+a+';nwr["craft"~"^(dyer|textile|weaver)$"]'+a+';way["highway"~"^(trunk|primary)$"]'+a+';);out center 150;';
+ for(var i=0;i<OVP.length;i++){
+  try{
+   var r=await fetch(OVP[i]+'?data='+encodeURIComponent(q));if(!r.ok)continue;
+   var j=await r.json(),out=[];
+   j.elements.forEach(function(e){var t=e.tags||{},p=e.center||e;if(p.lat==null)return;
+    var ty=t.highway?'traffic':(t.man_made==='chimney'||t.man_made==='storage_tank'||t.power==='plant')?'boiler':'industrial';
+    var nm=t.name||(ty==='traffic'?'Road '+(t.ref||''):ty==='boiler'?'Chimney / boiler / plant':'Industrial site');
+    out.push({n:nm.trim(),t:ty,lat:p.lat,lon:p.lon})});
+   osmCache[k]=out;return out;
+  }catch(e){}
+ }
+ return null;
+}
 async function run(){
  $('ld').style.display='block';
  try{
-  var r=await fetch('/api/analyze?lat='+hot[0]+'&lon='+hot[1]+'&pol='+$('pol').value),d=await r.json();
+  var src=await getOSM(hot[0],hot[1]);
+  var r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lat:hot[0],lon:hot[1],pol:$('pol').value,sources:src})}),d=await r.json();
   if(!r.ok)throw new Error(d.error||'Server error');
   G.clearLayers();
   L.circle(hot,{radius:5000,color:'#ea580c',weight:1.5,dashArray:'6 5',fill:false}).addTo(G);
