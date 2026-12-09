@@ -17,7 +17,8 @@ W = {  # how strongly each source type emits each pollutant (0-1)
     "CO":   {"industrial": .3, "boiler": .5, "traffic": .9, "burn": 1},
     "SO2":  {"industrial": .8, "boiler": 1,  "traffic": .2, "burn": .4},
 }
-OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"]
 TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
 STATS_URL = "https://sh.dataspace.copernicus.eu/api/v1/statistics"
 
@@ -72,11 +73,18 @@ async def osm_sources(c, lat, lon):
     k = ("osm", round(lat, 2), round(lon, 2))
     if (v := cget(k, 3600)) is not None:
         return v
-    a = f"(around:5000,{lat},{lon})"
-    q = ('[out:json][timeout:25];(way["landuse"="industrial"]' + a + ';way["man_made"="works"]' + a +
-         ';node["man_made"="chimney"]' + a + ';way["highway"~"^(trunk|primary)$"]' + a + ';);out center 80;')
+    a = f"(around:7000,{lat},{lon})"
+    q = ('[out:json][timeout:40];('
+         f'nwr["landuse"="industrial"]{a};'
+         f'nwr["industrial"]{a};'
+         f'nwr["building"="industrial"]{a};'
+         f'nwr["man_made"~"^(works|chimney|storage_tank)$"]{a};'
+         f'nwr["power"="plant"]{a};'
+         f'nwr["craft"~"^(dyer|textile|weaver)$"]{a};'
+         f'way["highway"~"^(trunk|primary)$"]{a};'
+         ');out center 150;')
     last = None
-    for url in OVERPASS:
+    for url in OVERPASS * 2:  # try every mirror twice
         try:
             r = await c.post(url, data={"data": q})
             r.raise_for_status()
@@ -84,12 +92,21 @@ async def osm_sources(c, lat, lon):
             for e in r.json()["elements"]:
                 t = e.get("tags", {})
                 p = e.get("center", e)
-                ty = "traffic" if t.get("highway") else "boiler" if t.get("man_made") == "chimney" else "industrial"
-                nm = t.get("name") or {"traffic": "Road " + t.get("ref", ""), "boiler": "Chimney / boiler"}.get(ty, "Industrial area")
+                if "lat" not in p:
+                    continue
+                if t.get("highway"):
+                    ty = "traffic"
+                elif t.get("man_made") in ("chimney", "storage_tank") or t.get("power") == "plant":
+                    ty = "boiler"
+                else:
+                    ty = "industrial"
+                nm = t.get("name") or {"traffic": "Road " + t.get("ref", ""),
+                                       "boiler": "Chimney / boiler / plant"}.get(ty, "Industrial site")
                 out.append({"n": nm.strip(), "t": ty, "lat": p["lat"], "lon": p["lon"]})
             return cput(k, out)
         except Exception as ex:
             last = ex
+            await asyncio.sleep(1)
     raise last
 
 
